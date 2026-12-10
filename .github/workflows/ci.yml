@@ -34,16 +34,80 @@ jobs:
         with:
           version: "0.19.11"
           verb: call
-          # Train() returns the models folder (model/ and model.pkl)
-          args: train export --path=./models
+          # release() trains like train() but returns models/ (model/ and
+          # model.pkl) together with artifacts/ (drift baseline)
+          args: release export --path=./release
 
       - name: Upload model artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: model
-          path: models/model.pkl
+          path: release/models/model.pkl
+
+      # Everything the serving image needs, for the publish job
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release
+          path: release/
 
       - name: Run model inference test (validator)
         uses: lasselundstenjensen/itu-sdse-project-model-validator@main
         with:
           artifact_name: model
+
+  # 3. Build the serving image and push it to ghcr.io (opt-in).
+  #    Enable with the repository variable PUBLISH_IMAGE=true
+  #    (Settings -> Secrets and variables -> Actions -> Variables).
+  publish:
+    needs: train
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.PUBLISH_IMAGE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # lets GITHUB_TOKEN push to ghcr.io
+    env:
+      GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }} # optional: enables the Azure rollout
+      AZURE_RG: ${{ vars.AZURE_RESOURCE_GROUP || 'mlops-itu-rg' }}
+      AZURE_APP: ${{ vars.AZURE_CONTAINER_APP || 'mlops-itu-jtk' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+
+      - name: Compute image name (ghcr.io needs lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/model-serve" >> "$GITHUB_ENV"
+
+      - name: Build and push image (commit SHA tag)
+        uses: dagger/dagger-for-github@v8.4.1
+        with:
+          version: "0.19.11"
+          verb: call
+          args: publish --release=./release --address=${{ env.IMAGE }}:${{ github.sha }} --username=${{ github.actor }} --password=env:GHCR_TOKEN --repo-url=https://github.com/${{ github.repository }}
+
+      - name: Push the same image as latest
+        uses: dagger/dagger-for-github@v8.4.1
+        with:
+          version: "0.19.11"
+          verb: call
+          args: publish --release=./release --address=${{ env.IMAGE }}:latest --username=${{ github.actor }} --password=env:GHCR_TOKEN --repo-url=https://github.com/${{ github.repository }}
+
+      - name: Log in to Azure
+        if: env.AZURE_CREDENTIALS != ''
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Roll out the new image on Azure Container Apps
+        if: env.AZURE_CREDENTIALS != ''
+        run: |
+          az extension add --name containerapp --upgrade --yes
+          az containerapp update \
+            --name "$AZURE_APP" \
+            --resource-group "$AZURE_RG" \
+            --image "$IMAGE:$GITHUB_SHA"

@@ -13,6 +13,7 @@ CLI: ``python -m vial_classifier.serve``
 """
 
 import atexit
+import base64
 import json
 import os
 import subprocess
@@ -27,6 +28,8 @@ from fastapi import FastAPI, Query, Request, Response
 from vial_classifier import config, drift
 
 app = FastAPI(docs_url=None, openapi_url=None, redoc_url=None)
+
+SCORING_CONTENT_TYPES = ("application/json", "text/csv", "application/vnd.apache.parquet")
 
 _scoring_proc = None
 
@@ -95,10 +98,19 @@ def version():
 @app.post("/infer")
 async def invocations(request: Request):
     body = await request.body()
+    content_type = request.headers.get("content-type", "application/json")
+
+    # The MLflow scoring server only understands JSON, CSV and Parquet. A raw
+    # binary image payload (application/octet-stream, image/jpeg, ...) is
+    # wrapped here as the JSON the pyfunc model expects: a base64 string.
+    if not content_type.lower().startswith(SCORING_CONTENT_TYPES):
+        body = json.dumps({"instances": [base64.b64encode(body).decode("ascii")]}).encode()
+        content_type = "application/json"
+
     req = urllib.request.Request(
         f"http://{config.UPSTREAM_HOST}:{config.UPSTREAM_PORT}/invocations",
         data=body,
-        headers={"Content-Type": request.headers.get("content-type", "application/json")},
+        headers={"Content-Type": content_type},
         method="POST",
     )
     try:

@@ -11,8 +11,8 @@ WORKDIR /app
 # CPU-only PyTorch: the default Linux wheels bundle ~2 GB of CUDA libraries
 RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
-# The package (pyproject.toml reads its dependencies from requirements.txt)
-COPY pyproject.toml requirements.txt README.md ./
+# The package and its dependencies (listed in pyproject.toml)
+COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install . fastapi uvicorn
 

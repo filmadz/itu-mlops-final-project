@@ -23,3 +23,6 @@ mlflow.db
 # Data is managed by DVC, not Git
 data/images/raw/
 data/test/*.jpg
+
+# macOS Finder metadata
+.DS_Store
